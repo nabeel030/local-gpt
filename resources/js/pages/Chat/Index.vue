@@ -7,6 +7,7 @@ type ChatMessage = {
     id?: number;
     role: 'system' | 'user' | 'assistant';
     content: string;
+    attached_file?: string | null;
     created_at?: string;
 };
 
@@ -73,6 +74,22 @@ const activeConversation = computed(() =>
 const draftMessage = ref('');
 const messagesEndRef = ref<HTMLElement | null>(null);
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const attachedFile = ref<File | null>(null);
+
+function handleFileChange(event: Event) {
+    const target = event.target as HTMLInputElement;
+    if (target.files && target.files.length > 0) {
+        attachedFile.value = target.files[0];
+    }
+}
+
+function removeFile() {
+    attachedFile.value = null;
+    if (fileInputRef.value) {
+        fileInputRef.value.value = '';
+    }
+}
 
 onMounted(async () => {
     try {
@@ -139,10 +156,11 @@ function scrollToBottom() {
 
 async function sendMessage() {
     const text = draftMessage.value.trim();
-    if (!text || processing.value) return;
+    if ((!text && !attachedFile.value) || processing.value) return;
 
     processing.value = true;
     isStreaming.value = false;
+    isTyping.value = false;
     fetchError.value = null;
     draftMessage.value = '';
 
@@ -165,23 +183,36 @@ async function sendMessage() {
             currentConvId = newConv.id;
         }
 
-        const userMsg = { role: 'user', content: text };
-        messages.value.push(userMsg);
+        const userMsg = { role: 'user', content: text, attached_file: attachedFile.value?.name };
+        // as ChatMessage is defined, we can cast it
+        messages.value.push(userMsg as ChatMessage);
         scrollToBottom();
 
         const headers = new Headers({
             'Accept': 'text/event-stream',
-            'Content-Type': 'application/json',
         });
         
         const csrfToken = getCsrfToken();
         if (csrfToken) headers.set('X-XSRF-TOKEN', csrfToken);
 
+        let bodyPayload: BodyInit;
+        if (attachedFile.value) {
+            const formData = new FormData();
+            if (text) formData.append('content', text);
+            formData.append('file', attachedFile.value);
+            bodyPayload = formData;
+        } else {
+            headers.set('Content-Type', 'application/json');
+            bodyPayload = JSON.stringify({ content: text });
+        }
+        
+        removeFile();
+
         const response = await fetch(apiChatController.storeMessage.url({ conversation: currentConvId }), {
             method: 'POST',
             headers,
             credentials: 'same-origin',
-            body: JSON.stringify({ content: text }),
+            body: bodyPayload,
         });
 
         if (!response.ok || !response.body) {
@@ -444,6 +475,12 @@ function formatTime(ts?: string) {
                                         : 'rounded-bl-sm border border-border/50 bg-muted text-foreground',
                                 ]"
                             >
+                                <div v-if="item.attached_file" class="mb-2 flex items-center gap-2 rounded-lg bg-black/10 px-3 py-2 text-xs">
+                                     <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                                    </svg>
+                                    {{ item.attached_file }}
+                                </div>
                                 <span>{{ item.content }}</span><span v-if="item.role === 'assistant' && index === messages.length - 1 && (isTyping || isStreaming)" class="inline-block w-[2px] h-[1.1em] ml-0.5 bg-current align-text-bottom animate-cursor-blink shrink-0"></span>
                             </div>
 
@@ -488,10 +525,33 @@ function formatTime(ts?: string) {
             </div>
 
             <div class="shrink-0 border-t border-sidebar-border/70 bg-background px-4 py-3 dark:border-sidebar-border">
+                <div v-if="attachedFile" class="mb-3 flex items-center gap-2 rounded-xl border border-border bg-muted/50 px-3 py-2 w-max">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-emerald-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                    <span class="text-sm text-foreground max-w-[200px] truncate">{{ attachedFile.name }}</span>
+                    <button @click="removeFile" type="button" class="ml-2 rounded-full p-1 text-muted-foreground hover:bg-foreground/10 hover:text-foreground transition-colors">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+
                 <form
                     @submit.prevent="sendMessage"
                     class="relative flex items-end gap-2 rounded-2xl border border-border bg-muted/30 px-4 py-3 transition-all focus-within:border-primary/50 focus-within:ring-1 focus-within:ring-primary/20"
                 >
+                    <input type="file" ref="fileInputRef" accept=".pdf,.txt" @change="handleFileChange" class="hidden" />
+                    
+                    <button
+                        type="button"
+                        @click="() => fileInputRef?.click()"
+                        class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                        </svg>
+                    </button>
                     <textarea
                         ref="textareaRef"
                         v-model="draftMessage"
@@ -505,10 +565,10 @@ function formatTime(ts?: string) {
 
                     <button
                         type="submit"
-                        :disabled="processing || !draftMessage.trim()"
+                        :disabled="processing || (!draftMessage.trim() && !attachedFile)"
                         :class="[
                             'flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl transition-all',
-                            draftMessage.trim() && !processing
+                            (draftMessage.trim() || attachedFile) && !processing
                                 ? 'bg-primary text-primary-foreground shadow-sm hover:bg-primary/90'
                                 : 'cursor-not-allowed bg-muted text-muted-foreground',
                         ]"

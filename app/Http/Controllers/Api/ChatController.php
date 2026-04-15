@@ -58,8 +58,15 @@ class ChatController extends Controller
     public function storeMessage(Request $request, int $conversation, OllamaService $ollama)
     {
         $validated = $request->validate([
-            'content' => ['required', 'string', 'max:4000'],
+            'content' => ['nullable', 'string', 'max:4000'],
+            'file' => ['nullable', 'file', 'mimes:pdf,txt', 'max:10240'],
         ]);
+
+        if (empty($validated['content']) && !$request->hasFile('file')) {
+            return response()->json(['error' => 'Please provide a message or a document.'], 422);
+        }
+
+        $textContent = $validated['content'] ?? 'Please review the attached document.';
 
         $conversations = session('chat_conversations', []);
         $messagesStore = session('chat_messages', []);
@@ -74,10 +81,34 @@ class ChatController extends Controller
 
         $existingMessages = $messagesStore[$conversation] ?? [];
 
+        $documentContext = '';
+        $attachedFile = null;
+
+        if ($request->hasFile('file')) {
+            $file = $request->file('file');
+            $attachedFile = $file->getClientOriginalName();
+            
+            try {
+                if ($file->extension() === 'txt' || $file->getClientOriginalExtension() === 'txt') {
+                    $documentContext = file_get_contents($file->getRealPath());
+                } else if ($file->extension() === 'pdf' || $file->getClientOriginalExtension() === 'pdf') {
+                    $parser = new \Smalot\PdfParser\Parser();
+                    $pdf = $parser->parseFile($file->getRealPath());
+                    $documentContext = $pdf->getText();
+                }
+                
+                $documentContext = trim(preg_replace('/\s+/', ' ', $documentContext));
+            } catch (\Exception $e) {
+                return response()->json(['error' => 'Failed to parse the uploaded document.'], 422);
+            }
+        }
+
         $userMessage = [
             'id' => $this->generateMessageId($existingMessages),
             'role' => 'user',
-            'content' => $validated['content'],
+            'content' => $textContent,
+            'attached_file' => $attachedFile,
+            'document_context' => $documentContext ?: null,
             'created_at' => now()->toDateTimeString(),
         ];
 
@@ -89,10 +120,16 @@ class ChatController extends Controller
         session()->save();
 
         $llmMessages = collect($existingMessages)
-            ->map(fn($message) => [
-                'role' => $message['role'],
-                'content' => $message['content'],
-            ])
+            ->map(function ($message) {
+                $content = $message['content'];
+                if (!empty($message['document_context'])) {
+                    $content = "[Attached Document: " . $message['attached_file'] . "]\n\n" . $message['document_context'] . "\n\n[User Prompt]: " . $content;
+                }
+                return [
+                    'role' => $message['role'],
+                    'content' => $content,
+                ];
+            })
             ->values()
             ->all();
 
@@ -138,7 +175,7 @@ class ChatController extends Controller
 
                         $title = $item['title'];
                         if ($title === 'New Chat') {
-                            $title = Str::limit($validated['content'], 48, '…');
+                            $title = Str::limit($textContent, 48, '…');
                         }
 
                         $item['title'] = $title;
